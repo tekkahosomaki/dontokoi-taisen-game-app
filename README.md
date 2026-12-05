@@ -7,3 +7,4 @@
 - アプリ: `apps/battleship.html`
 - [設計書](docs/design/README.md)
 - [ADR](docs/adr/README.md)
+- [あそびかた(PDF)](docs/manual/あそびかた.pdf) — 元は `docs/manual/あそびかた.html`、書き出しは `scripts/export-pdf.ps1`

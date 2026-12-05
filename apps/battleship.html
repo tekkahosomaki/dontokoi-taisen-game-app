@@ -61,6 +61,7 @@
     .boards > div { flex: none; width: 100%; max-width: 420px; align-self: center; }
     .boards > div:last-child { order: -1; }  /* 攻撃する相手の盤面を上に */
   }
+  .msg { font-size: 14px; font-weight: bold; color: #1a6b3c; }
 </style>
 </head>
 <body>
@@ -74,13 +75,17 @@
 </section>
 
 <section class="box" id="signal" hidden>
-  <h2>1. オファーを作る（先攻の人・オファー側）</h2>
-  <button id="makeOffer">オファーを作る</button>
+  <h2>1. オファーを作ってコピーする（先攻の人・オファー側）</h2>
+  <button id="makeOffer">オファーを作ってコピー</button>
+  <button id="copyOffer" hidden>もう一度コピー</button>
+  <span id="offerMsg" class="msg"></span>
   <textarea id="offerOut" rows="4" readonly placeholder="ここに出力されます"></textarea>
 
-  <h2>2. オファーをセットしてアンサーを作る（相手側）</h2>
+  <h2>2. オファーを貼り付けて、アンサーを作ってコピーする（相手側）</h2>
   <textarea id="offerIn" rows="4" placeholder="オファーを貼り付け"></textarea>
-  <button id="makeAnswer">アンサーを作る</button>
+  <button id="makeAnswer">アンサーを作ってコピー</button>
+  <button id="copyAnswer" hidden>もう一度コピー</button>
+  <span id="answerMsg" class="msg"></span>
   <textarea id="answerOut" rows="4" readonly placeholder="ここに出力されます"></textarea>
 
   <h2>3. アンサーをセットする（オファー側）</h2>
@@ -272,7 +277,39 @@ function readDescription(id, type, name) {
   return d;
 }
 
-$('makeOffer').onclick = signaling(async () => {
+// 作成とコピーを1回の操作で行う。作成には時間がかかるので、
+// 押した直後に「あとで中身が決まるコピー」を予約する（iPhoneのSafariは、これでないとコピーできない）
+async function createAndCopy(kind, make) {
+  const out = $(kind + 'Out'), msg = $(kind + 'Msg');
+  const button = $(kind === 'offer' ? 'copyOffer' : 'copyAnswer');
+  msg.textContent = '';
+  button.hidden = true;
+  const text = make();
+  let reserved;
+  try {
+    const blob = text.then(t => new Blob([t], { type: 'text/plain' }));
+    reserved = navigator.clipboard.write([new ClipboardItem({ 'text/plain': blob })]).then(() => true, () => false);
+  } catch (e) {
+    reserved = Promise.resolve(false);
+  }
+  out.value = await text;
+  const done = await reserved || await copyText(out.value);
+  button.hidden = false;
+  msg.textContent = done ? 'コピーしました。相手に送ってください' : 'コピーできませんでした。「もう一度コピー」を押してください';
+}
+
+async function copyText(t) {
+  try { await navigator.clipboard.writeText(t); return true; } catch (e) { return false; }
+}
+
+for (const [kind, id] of [['offer', 'copyOffer'], ['answer', 'copyAnswer']]) {
+  $(id).onclick = async () => {
+    $(kind + 'Msg').textContent = await copyText($(kind + 'Out').value)
+      ? 'コピーしました。相手に送ってください' : 'コピーできませんでした。欄の文字を全部選んでコピーしてください';
+  };
+}
+
+$('makeOffer').onclick = signaling(() => createAndCopy('offer', async () => {
   iAmFirst = true;
   $('offerOut').value = '作成中…';
   newPC();
@@ -281,11 +318,11 @@ $('makeOffer').onclick = signaling(async () => {
   addReceiveOnly();
   await pc.setLocalDescription(await pc.createOffer());
   await waitIce(pc);
-  $('offerOut').value = JSON.stringify(pc.localDescription);
   log('オファーを作成しました。相手に渡してください');
-});
+  return JSON.stringify(pc.localDescription);
+}));
 
-$('makeAnswer').onclick = signaling(async () => {
+$('makeAnswer').onclick = signaling(() => createAndCopy('answer', async () => {
   const offer = readDescription('offerIn', 'offer', 'オファー');
   iAmFirst = false;
   $('answerOut').value = '作成中…';
@@ -294,9 +331,9 @@ $('makeAnswer').onclick = signaling(async () => {
   await pc.setRemoteDescription(offer);
   await pc.setLocalDescription(await pc.createAnswer());
   await waitIce(pc);
-  $('answerOut').value = JSON.stringify(pc.localDescription);
   log('アンサーを作成しました。相手に渡してください');
-});
+  return JSON.stringify(pc.localDescription);
+}));
 
 $('setAnswer').onclick = signaling(async () => {
   if (!pc) throw new Error('先にオファーを作成してください');

@@ -1,0 +1,554 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>戦艦ゲーム（WebRTC）</title>
+<style>
+  body { font-family: sans-serif; margin: 16px; background: #f4f6f8; color: #222; }
+  h1 { font-size: 20px; }
+  h2 { font-size: 15px; margin: 12px 0 4px; }
+  .box { background: #fff; border-radius: 8px; padding: 12px; margin-bottom: 12px; box-shadow: 0 1px 3px rgba(0,0,0,.1); }
+  textarea { width: 100%; box-sizing: border-box; font-family: monospace; font-size: 12px; }
+  button, select { margin: 4px 4px 4px 0; padding: 6px 12px; }
+  button:disabled { opacity: .4; }
+  #videos { display: flex; gap: 8px; flex-wrap: wrap; }
+  #videos video { width: 240px; background: #000; border-radius: 6px; }
+  #game { display: none; }
+  #status { font-weight: bold; margin: 6px 0; min-height: 1.2em; }
+  .boards { display: flex; gap: 24px; flex-wrap: wrap; margin-top: 8px; }
+  .boards h3 { font-size: 14px; margin: 4px 0; }
+  .grid { display: grid; gap: 2px; background: #888; padding: 2px; width: max-content; }
+  .cell { width: 32px; height: 32px; box-sizing: border-box; background: #dbeef4; display: flex; align-items: center; justify-content: center; font-size: 16px; font-weight: bold; }
+  .cell.ship { background: #7f8c8d; }
+  .cell.clickable { cursor: pointer; }
+  .cell.clickable:hover { background: #a9d8e6; }
+  .cell.miss::after { content: "○"; color: #345; }
+  .cell.hit::after { content: "✕"; color: #c0392b; }
+  #log { background: #111; color: #9f9; font-size: 12px; height: 120px; overflow-y: auto; padding: 6px; white-space: pre-wrap; margin-top: 8px; }
+  #chatList { height: 140px; overflow-y: auto; border: 1px solid #ccc; border-radius: 6px; padding: 6px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; }
+  #chatForm { display: flex; gap: 4px; margin-top: 4px; }
+  #chatInput { flex: 1; min-width: 0; font-size: 16px; padding: 4px 8px; }
+  .cell.sunk { background: #c0392b; }
+  .cell.sunk::after { content: "✕"; color: #fff; }
+  #notice { font-weight: bold; color: #c0392b; font-size: 18px; min-height: 1.4em; }
+  .head { display: flex; align-items: center; justify-content: center; background: #f4f6f8; font-size: 12px; color: #555; }
+  /* 自分の盤面の船。左（上）が船首、右（下）が船尾 */
+  .cell { position: relative; }
+  .cell::after { position: relative; z-index: 2; }
+  .cell.ship, #myBoard .cell.sunk { background: #dbeef4; }
+  .cell.ship::before { content: ""; position: absolute; z-index: 1; background: radial-gradient(circle, #46545a 0 5px, #7f8c8d 6px); }
+  .cell.h::before { top: 4px; bottom: 4px; left: -1px; right: -1px; }
+  .cell.v::before { left: 4px; right: 4px; top: -1px; bottom: -1px; }
+  .cell.h.bow::before { left: 1px; background: #7f8c8d; clip-path: polygon(0 50%, 70% 0, 100% 0, 100% 100%, 70% 100%); }
+  .cell.v.bow::before { top: 1px; background: #7f8c8d; clip-path: polygon(50% 0, 100% 70%, 100% 100%, 0 100%, 0 70%); }
+  .cell.h.stern::before { right: 3px; border-radius: 0 9px 9px 0; }
+  .cell.v.stern::before { bottom: 3px; border-radius: 0 0 9px 9px; }
+  #myBoard .cell.hit::after { color: #fff; text-shadow: 0 0 3px #c0392b, 0 0 3px #c0392b; }
+  #myBoard .cell.sunk::before { background: #c0392b; }
+</style>
+</head>
+<body>
+<h1>戦艦ゲーム（WebRTC）</h1>
+
+<section class="box" id="media">
+  <h2>最初にカメラとマイクを選んでください</h2>
+  <label><input type="checkbox" id="useCam" checked> カメラを使う</label>
+  <label><input type="checkbox" id="useMic" checked> マイクを使う</label>
+  <button id="startMedia">この設定で始める</button>
+</section>
+
+<section class="box" id="signal" hidden>
+  <h2>1. オファーを作る（先攻の人・オファー側）</h2>
+  <button id="makeOffer">オファーを作る</button>
+  <textarea id="offerOut" rows="4" readonly placeholder="ここに出力されます"></textarea>
+
+  <h2>2. オファーをセットしてアンサーを作る（相手側）</h2>
+  <textarea id="offerIn" rows="4" placeholder="オファーを貼り付け"></textarea>
+  <button id="makeAnswer">アンサーを作る</button>
+  <textarea id="answerOut" rows="4" readonly placeholder="ここに出力されます"></textarea>
+
+  <h2>3. アンサーをセットする（オファー側）</h2>
+  <textarea id="answerIn" rows="4" placeholder="アンサーを貼り付け"></textarea>
+  <button id="setAnswer">アンサーをセット</button>
+</section>
+
+<section class="box">
+  <div id="videos">
+    <video id="localVideo" autoplay muted playsinline></video>
+    <video id="remoteVideo" autoplay playsinline></video>
+  </div>
+  <div id="log"></div>
+</section>
+
+<section class="box" id="chat" hidden>
+  <h2>チャット</h2>
+  <div id="chatList"></div>
+  <form id="chatForm">
+    <input id="chatInput" maxlength="500" autocomplete="off" placeholder="メッセージを入力">
+    <button>送信</button>
+  </form>
+</section>
+
+<section class="box" id="game">
+  <div>
+    盤面タイプ
+    <select id="boardType">
+      <option value="classic">クラシック（10×10・5隻）</option>
+      <option value="standard">スタンダード（8×8・4隻）</option>
+      <option value="quick">クイック（6×6・3隻）</option>
+    </select>
+    <button id="reroll">再配置</button>
+    <button id="ready">準備完了</button>
+    <button id="rematch" hidden>もう一度</button>
+    <label><input type="checkbox" id="useSound" checked> 効果音</label>
+  </div>
+  <div id="status"></div>
+  <div id="notice"></div>
+  <div class="boards">
+    <div><h3>自分の盤面</h3><div id="myBoard" class="grid"></div></div>
+    <div><h3>相手の盤面（クリックで攻撃）</h3><div id="enemyBoard" class="grid"></div></div>
+  </div>
+</section>
+
+<script>
+const $ = id => document.getElementById(id);
+const logEl = $('log');
+const log = m => { logEl.textContent += m + '\n'; logEl.scrollTop = logEl.scrollHeight; };
+const grid = (n, v) => Array.from({ length: n }, () => Array(n).fill(v));
+const label = (x, y) => String.fromCharCode(65 + x) + (y + 1);
+const safe = fn => async () => { try { await fn(); } catch (e) { log('エラー: ' + e.message); } };
+
+const CONFIGS = {
+  classic:  { label: 'クラシック', size: 10, ships: [['空母', 5], ['戦艦', 4], ['巡洋艦', 3], ['潜水艦', 3], ['駆逐艦', 2]] },
+  standard: { label: 'スタンダード', size: 8, ships: [['戦艦', 4], ['巡洋艦', 3], ['潜水艦', 3], ['駆逐艦', 2]] },
+  quick:    { label: 'クイック', size: 6, ships: [['巡洋艦', 3], ['潜水艦', 2], ['駆逐艦', 2]] }
+};
+
+// ---- 通信まわり ----
+let pc = null, ch = null, localStream = null;
+
+// ---- ゲーム状態 ----
+let phase = 'signal';          // signal / setup / battle / over
+let iAmFirst = false;          // 今の試合で先攻か
+let cfgId = 0, configSet = false;
+let myReady = false, enemyReady = false;
+let myTurn = false;
+let lastResult = '';
+let size = 10, ships = [];
+let myShips = [], myGrid = grid(10, -1), shotsOnMe = grid(10, 0), myMarks = grid(10, 0);
+
+// ---- 手動シグナリング ----
+function newPC() {
+  if (pc) pc.close();
+  pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
+  pc.ondatachannel = e => setupChannel(e.channel);
+  const remote = new MediaStream();
+  pc.ontrack = e => { remote.addTrack(e.track); $('remoteVideo').srcObject = remote; };
+  pc.onconnectionstatechange = () => log('接続状態: ' + pc.connectionState);
+  return pc;
+}
+
+// ページを開いたときに選んだ内容で、カメラとマイクを用意する
+$('startMedia').onclick = safe(async () => {
+  initAudio();
+  const video = $('useCam').checked, audio = $('useMic').checked;
+  for (const id of ['startMedia', 'useCam', 'useMic']) $(id).disabled = true;
+  localStream = new MediaStream();
+  if (video || audio) {
+    try {
+      localStream = await navigator.mediaDevices.getUserMedia({ video, audio });
+      $('localVideo').srcObject = localStream;
+    } catch (e) {
+      log('カメラ・マイクが使えないため、データのみで続行します（' + e.message + '）');
+    }
+  }
+  log(`カメラ：${localStream.getVideoTracks().length ? 'ON' : 'OFF'} ／ マイク：${localStream.getAudioTracks().length ? 'ON' : 'OFF'}`);
+  $('signal').hidden = false;
+});
+
+function addTracks() {
+  localStream.getTracks().forEach(t => pc.addTrack(t, localStream));
+}
+
+// 自分がOFFの種類も受信できるようにする（オファー側で必要）
+function addReceiveOnly() {
+  for (const kind of ['audio', 'video']) {
+    if (!localStream.getTracks().some(t => t.kind === kind)) pc.addTransceiver(kind, { direction: 'recvonly' });
+  }
+}
+
+function waitIce(p) {
+  return new Promise(resolve => {
+    if (p.iceGatheringState === 'complete') return resolve();
+    p.addEventListener('icegatheringstatechange', () => {
+      if (p.iceGatheringState === 'complete') resolve();
+    });
+  });
+}
+
+function setupChannel(c) {
+  ch = c;
+  ch.onmessage = onMessage;
+  ch.onclose = () => { log('データ接続が閉じました'); $('chatInput').disabled = true; };
+  let opened = false;
+  const open = () => {
+    if (opened) return;   // 受け側は「すでにopen」と onopen の両方が来る
+    opened = true;
+    log('接続しました。盤面を準備してください');
+    $('game').style.display = 'block';
+    $('chat').hidden = false;
+    $('chatInput').disabled = false;
+    enterSetup();
+  };
+  ch.onopen = open;
+  if (c.readyState === 'open') open();
+}
+
+$('makeOffer').onclick = safe(async () => {
+  iAmFirst = true;
+  newPC();
+  setupChannel(pc.createDataChannel('game'));
+  addTracks();
+  addReceiveOnly();
+  await pc.setLocalDescription(await pc.createOffer());
+  await waitIce(pc);
+  $('offerOut').value = JSON.stringify(pc.localDescription);
+  log('オファーを作成しました。相手に渡してください');
+});
+
+$('makeAnswer').onclick = safe(async () => {
+  iAmFirst = false;
+  newPC();
+  addTracks();
+  await pc.setRemoteDescription(JSON.parse($('offerIn').value));
+  await pc.setLocalDescription(await pc.createAnswer());
+  await waitIce(pc);
+  $('answerOut').value = JSON.stringify(pc.localDescription);
+  log('アンサーを作成しました。相手に渡してください');
+});
+
+$('setAnswer').onclick = safe(async () => {
+  if (!pc) throw new Error('先にオファーを作成してください');
+  await pc.setRemoteDescription(JSON.parse($('answerIn').value));
+  log('アンサーをセットしました。接続を待っています');
+});
+
+// ---- 効果音（Web Audioで合成。音声ファイルは使わない） ----
+let audioCtx = null;
+function initAudio() {                      // ブラウザの制限で、最初の操作の中で呼ぶ
+  audioCtx = audioCtx || new AudioContext();
+  audioCtx.resume();
+}
+
+// ノイズをフィルターに通す。freqは開始から終了へ変化させる
+function noise(delay, dur, type, from, to, vol) {
+  const t = audioCtx.currentTime + delay;
+  const buf = audioCtx.createBuffer(1, Math.ceil(audioCtx.sampleRate * dur), audioCtx.sampleRate);
+  const data = buf.getChannelData(0);
+  for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+  const src = audioCtx.createBufferSource(), filter = audioCtx.createBiquadFilter(), gain = audioCtx.createGain();
+  src.buffer = buf;
+  filter.type = type;
+  filter.frequency.setValueAtTime(from, t);
+  filter.frequency.exponentialRampToValueAtTime(to, t + dur);
+  gain.gain.setValueAtTime(vol, t);
+  gain.gain.exponentialRampToValueAtTime(0.001, t + dur);
+  src.connect(filter).connect(gain).connect(audioCtx.destination);
+  src.start(t);
+}
+
+function boom(delay, dur, vol) {            // 爆発：低い音＋ノイズ
+  const t = audioCtx.currentTime + delay;
+  const osc = audioCtx.createOscillator(), gain = audioCtx.createGain();
+  osc.frequency.setValueAtTime(120, t);
+  osc.frequency.exponentialRampToValueAtTime(30, t + dur);
+  gain.gain.setValueAtTime(vol, t);
+  gain.gain.exponentialRampToValueAtTime(0.001, t + dur);
+  osc.connect(gain).connect(audioCtx.destination);
+  osc.start(t);
+  osc.stop(t + dur);
+  noise(delay, dur, 'lowpass', 1800, 80, vol);
+}
+
+const canSound = () => audioCtx && $('useSound').checked;
+function playLaunch() {
+  if (canSound()) noise(0, 0.6, 'bandpass', 300, 3000, 0.5);
+}
+function playImpact(hit, sunk) {            // 発射音の後に鳴らす
+  if (!canSound()) return;
+  if (!hit) return noise(0.65, 0.45, 'highpass', 2500, 700, 0.15);   // 外れ：水しぶき
+  boom(0.65, 0.7, 0.6);
+  if (sunk) boom(1.1, 1.4, 0.7);
+}
+
+// ---- ゲーム：盤面 ----
+function resetBoards() {
+  myGrid = grid(size, -1);
+  shotsOnMe = grid(size, 0);
+  myMarks = grid(size, 0);
+  myShips = [];
+}
+
+function placeRandom() {
+  myGrid = grid(size, -1);
+  myShips = [];
+  for (const [name, len] of ships) {
+    for (let tries = 0; tries < 2000; tries++) {
+      const horiz = Math.random() < 0.5;
+      const x0 = Math.floor(Math.random() * size);
+      const y0 = Math.floor(Math.random() * size);
+      const cells = [];
+      for (let i = 0; i < len; i++) cells.push(horiz ? [x0 + i, y0] : [x0, y0 + i]);
+      if (cells.some(([x, y]) => x >= size || y >= size || myGrid[y][x] !== -1)) continue;
+      const idx = myShips.length;
+      myShips.push({ name, cells, hits: 0, sunk: false });
+      cells.forEach(([x, y]) => { myGrid[y][x] = idx; });
+      break;
+    }
+  }
+  render();
+}
+
+function setConfig(key) {
+  const c = CONFIGS[key];
+  size = c.size;
+  ships = c.ships;
+  $('boardType').value = key;
+  shotsOnMe = grid(size, 0);
+  myMarks = grid(size, 0);
+  placeRandom();
+}
+
+// ---- ゲーム：流れ ----
+function sendConfig(key) {
+  cfgId++;
+  ch.send(JSON.stringify({ type: 'config', id: cfgId, key }));
+  applyConfig(cfgId, key);
+}
+
+function applyConfig(id, key) {
+  if (phase !== 'setup') return;
+  cfgId = id;
+  configSet = true;
+  myReady = false;
+  enemyReady = false;
+  setConfig(key);
+  log('盤面タイプ：' + CONFIGS[key].label);
+  updateButtons();
+}
+
+function enterSetup() {
+  phase = 'setup';
+  myReady = false; enemyReady = false; configSet = false; myTurn = false;
+  $('notice').textContent = '';
+  if (iAmFirst) sendConfig($('boardType').value);   // 先攻の人が盤面タイプを決める
+  else resetBoards();                                // 相手の設定を待つ
+  updateButtons();
+  render();
+}
+
+function resetGame() {
+  iAmFirst = !iAmFirst;                              // 再戦で先攻を入れ替える
+  log('--- 再戦 ---');
+  enterSetup();
+}
+
+function checkStart() {
+  if (phase === 'setup' && myReady && enemyReady) startBattle();
+}
+
+function startBattle() {
+  phase = 'battle';
+  myTurn = iAmFirst;
+  log(myTurn ? '対戦開始（あなたが先攻）' : '対戦開始（相手が先攻）');
+  updateButtons();
+  render();
+}
+
+function attack(x, y) {
+  if (phase !== 'battle' || !myTurn || myMarks[y][x] !== 0) return;
+  myTurn = false;
+  ch.send(JSON.stringify({ type: 'attack', x, y }));
+  log(`${label(x, y)}に発射`);
+  playLaunch();
+  updateButtons();
+  render();
+}
+
+function receiveAttack(x, y) {
+  if (phase !== 'battle' || shotsOnMe[y][x] !== 0) return;
+  const idx = myGrid[y][x];
+  const res = { type: 'result', x, y, hit: idx >= 0, sunk: null, gameOver: false, sunkCells: null };
+  if (res.hit) {
+    const s = myShips[idx];
+    s.hits++;
+    shotsOnMe[y][x] = 2;
+    if (s.hits === s.cells.length) {
+      s.sunk = true;
+      res.sunk = s.name;
+      res.sunkCells = s.cells;            // 沈んだ船の場所は相手に知らせる
+      s.cells.forEach(([cx, cy]) => { shotsOnMe[cy][cx] = 3; });
+    }
+    res.gameOver = myShips.every(ship => ship.sunk);
+  } else {
+    shotsOnMe[y][x] = 1;
+  }
+  ch.send(JSON.stringify(res));
+  playLaunch();
+  playImpact(res.hit, !!res.sunk);
+  $('notice').textContent = res.sunk ? `あなたの${res.sunk}が撃沈されました` : '';
+  log(`${label(x, y)}を攻撃された：${res.hit ? '命中' : '外れ'}${res.sunk ? '（' + res.sunk + '撃沈）' : ''}`);
+  if (res.gameOver) endGame(false);
+  else myTurn = true;
+  updateButtons();
+  render();
+}
+
+function receiveResult(m) {
+  if (phase !== 'battle') return;
+  myMarks[m.y][m.x] = m.hit ? 2 : 1;
+  if (m.sunkCells) m.sunkCells.forEach(([x, y]) => { myMarks[y][x] = 3; });
+  $('notice').textContent = m.sunk ? `相手の${m.sunk}を撃沈！` : '';
+  log(`${label(m.x, m.y)}を攻撃：${m.hit ? '命中' : '外れ'}${m.sunk ? '（相手の' + m.sunk + 'を撃沈）' : ''}`);
+  playImpact(m.hit, !!m.sunk);
+  if (m.gameOver) endGame(true);
+  updateButtons();
+  render();
+}
+
+function endGame(won) {
+  phase = 'over';
+  myTurn = false;
+  lastResult = won ? '勝利！' : '敗北…';
+  log(won ? '--- 勝利 ---' : '--- 敗北 ---');
+}
+
+// ---- チャット ----
+function addChat(who, text) {
+  const line = document.createElement('div');
+  line.textContent = `${who}：${text}`;   // 受け取った文字はHTMLとして解釈しない
+  $('chatList').appendChild(line);
+  $('chatList').scrollTop = $('chatList').scrollHeight;
+}
+
+$('chatForm').onsubmit = e => {
+  e.preventDefault();
+  const text = $('chatInput').value.trim();
+  if (!text || !ch || ch.readyState !== 'open') return;
+  ch.send(JSON.stringify({ type: 'chat', text }));
+  addChat('あなた', text);
+  $('chatInput').value = '';
+};
+
+// ---- 受信 ----
+function onMessage(e) {
+  const m = JSON.parse(e.data);
+  if (m.type === 'chat') return addChat('相手', String(m.text));
+  if (m.type === 'config') applyConfig(m.id, m.key);
+  else if (m.type === 'ready') {
+    if (phase === 'setup' && m.id === cfgId) { enemyReady = true; checkStart(); }
+  }
+  else if (m.type === 'attack') receiveAttack(m.x, m.y);
+  else if (m.type === 'result') receiveResult(m);
+  else if (m.type === 'rematch') { if (phase === 'over') resetGame(); }
+  updateButtons();
+  render();
+}
+
+// ---- ボタン ----
+$('boardType').onchange = () => {
+  if (phase === 'setup' && iAmFirst && !myReady) sendConfig($('boardType').value);
+};
+
+$('reroll').onclick = () => {
+  if (phase === 'setup' && configSet && !myReady) placeRandom();
+};
+
+$('ready').onclick = () => {
+  if (phase !== 'setup' || !configSet || myReady) return;
+  myReady = true;
+  ch.send(JSON.stringify({ type: 'ready', id: cfgId }));
+  updateButtons();
+  checkStart();
+};
+
+$('rematch').onclick = () => {
+  if (phase !== 'over') return;
+  ch.send(JSON.stringify({ type: 'rematch' }));
+  resetGame();
+};
+
+function updateButtons() {
+  const setup = phase === 'setup';
+  $('boardType').disabled = !(setup && iAmFirst && !myReady);
+  $('reroll').hidden = !setup;
+  $('ready').hidden = !setup;
+  $('reroll').disabled = myReady;
+  $('ready').disabled = !configSet || myReady;
+  $('rematch').hidden = phase !== 'over';
+  updateStatus();
+}
+
+function updateStatus() {
+  let t = '';
+  if (phase === 'setup') {
+    t = !configSet ? '相手が盤面タイプを選んでいます…'
+      : `あなた：${myReady ? '準備完了' : '配置中'} ／ 相手：${enemyReady ? '準備完了' : '配置中'}`;
+  } else if (phase === 'battle') {
+    t = myTurn ? 'あなたの番です。相手の盤面をクリックしてください' : '相手の番です…';
+  } else if (phase === 'over') {
+    t = lastResult;
+  }
+  $('status').textContent = t;
+}
+
+// ---- 描画 ----
+function render() {
+  for (const [id, isMine] of [['myBoard', true], ['enemyBoard', false]]) {
+    const el = $(id);
+    el.style.gridTemplateColumns = `24px repeat(${size}, 32px)`;
+    el.innerHTML = '';
+    const head = text => {
+      const h = document.createElement('div');
+      h.className = 'head';
+      h.textContent = text;
+      el.appendChild(h);
+    };
+    head('');
+    for (let x = 0; x < size; x++) head(String.fromCharCode(65 + x));   // 列はA, B, C…
+    for (let y = 0; y < size; y++) {
+      head(y + 1);                                                     // 行は1, 2, 3…
+      for (let x = 0; x < size; x++) {
+        const c = document.createElement('div');
+        c.className = 'cell';
+        if (isMine) {
+          if (myGrid[y][x] >= 0) {
+            const cells = myShips[myGrid[y][x]].cells;
+            const i = cells.findIndex(([cx, cy]) => cx === x && cy === y);
+            c.classList.add('ship', cells[0][1] === cells[1][1] ? 'h' : 'v');
+            if (i === 0) c.classList.add('bow');
+            if (i === cells.length - 1) c.classList.add('stern');
+          }
+          if (shotsOnMe[y][x] === 1) c.classList.add('miss');
+          if (shotsOnMe[y][x] === 2) c.classList.add('hit');
+          if (shotsOnMe[y][x] === 3) c.classList.add('sunk');
+        } else {
+          if (myMarks[y][x] === 1) c.classList.add('miss');
+          if (myMarks[y][x] === 2) c.classList.add('hit');
+          if (myMarks[y][x] === 3) c.classList.add('sunk');
+          if (phase === 'battle' && myTurn && myMarks[y][x] === 0) {
+            c.classList.add('clickable');
+            c.onclick = () => attack(x, y);
+          }
+        }
+        el.appendChild(c);
+      }
+    }
+  }
+}
+
+updateButtons();
+</script>
+</body>
+</html>

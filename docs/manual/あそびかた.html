@@ -10,7 +10,7 @@
   header { background: #1d4f8f; color: #fff; padding: 5mm 6mm; }
   header h1 { margin: 0; font-size: 19pt; }
   header p { margin: 1mm 0 0; color: #cfe0f7; }
-  h2 { font-size: 13.5pt; color: #1d4f8f; border-bottom: 1.5pt solid #1d4f8f; margin: 6mm 0 3mm; break-after: avoid; }
+  h2 { font-size: 13.5pt; color: #1d4f8f; border-bottom: 1.5pt solid #1d4f8f; margin: 4mm 0 2.5mm; break-after: avoid; }
   ul { margin: 0; padding-left: 5mm; }
   .url { font: 11pt Consolas, monospace; background: #e8f1ff; padding: 1.5mm 3mm; display: inline-block; }
   .step { display: flex; gap: 3mm; margin-bottom: 2.5mm; border: .8pt solid #c5d3ea; border-radius: 2mm; padding: 2.5mm 3mm; break-inside: avoid; }
@@ -24,7 +24,7 @@
   th, td { border: .6pt solid #c5d3ea; padding: 1.5mm 2.5mm; text-align: left; vertical-align: top; }
   th { background: #e8f1ff; }
   .page { break-before: page; }
-  footer { margin-top: 5mm; text-align: right; font-size: 9pt; color: #5d6274; }
+  footer { margin-top: 2mm; text-align: right; font-size: 9pt; color: #5d6274; }
 </style>
 </head>
 <body>
@@ -39,7 +39,7 @@
   <li>長い文字を送り合う手段（LINE、メールなど）</li>
   <li>イヤホン（あると、音の回り込みを防げます）</li>
 </ul>
-<p>2人とも同じページを開きます。<br><span class="url">https://d29gzjkhqoqmkz.cloudfront.net/taisen.html</span></p>
+<p>2人とも、<b>LINEの中ではなく、Safari（iPhone）やChrome（Android）で</b>同じページを開きます。<br><span class="url">https://d29gzjkhqoqmkz.cloudfront.net/taisen.html</span></p>
 
 <h2>つなぎかた（最初の1回だけ、文字を往復させます）</h2>
 <p>先に、どちらが <b>Aさん（先攻）</b>、<b>Bさん</b> になるか決めます。</p>
@@ -49,7 +49,7 @@
 <div class="step a"><div class="num">4</div><div><span class="who">Aさん</span>：届いた文字を「アンサーを貼り付け」の欄に貼り、<span class="btn">アンサーをセット</span> を押す。</div></div>
 <p>盤面が出たら、接続成功です。</p>
 <div class="note">
-  ・送る文字はとても長い英数字です。<b>一部だけでなく全部</b>をコピーしてください。書き換えないでください。<br>
+  ・送る文字は1,500〜2,000字ほどの英数字です（先頭は O1: か A1:）。<b>一部だけでなく全部</b>をコピーしてください。書き換えないでください。<br>
   ・文字を送り合っている間、ゲームのページは<b>閉じたり再読み込みしたりしない</b>でください。<br>
   ・この文字にはIPアドレス（通信上の住所）が含まれます。<b>対戦する相手にだけ</b>送ってください。
 </div>
@@ -79,9 +79,10 @@
 <table>
   <tr><th>こんなとき</th><th>ためすこと</th></tr>
   <tr><td>「文字が正しくありません」と出る</td><td>文字を最初から最後まで全部コピーして貼り直す。オファーとアンサーの欄を間違えていないか確かめる。</td></tr>
+  <tr><td>2人で版が違いそう</td><td>2人ともページを再読み込みする。iPhoneはiOS 16.4以降が必要です。</td></tr>
   <tr><td>コピーできない</td><td><span class="btn">もう一度コピー</span> を押す。それでもだめなら、欄の文字を全部選んでコピーする。</td></tr>
   <tr><td>いつまでも盤面が出ない</td><td>2人とも再読み込みして、最初から。回線を変える（例：携帯回線からWi-Fiへ）。回線の組み合わせによっては、つながらないことがあります。</td></tr>
-  <tr><td>カメラや音が使えない</td><td>ブラウザの設定で許可して、再読み込み。LINEの中で開いた場合は、SafariかChromeで開き直す。</td></tr>
+  <tr><td>カメラや音が使えない</td><td>ブラウザの設定で許可して、再読み込み。LINEの中で開いた場合は、画面の案内にしたがってSafariかChromeで開き直す。</td></tr>
   <tr><td>相手の映像や音が出ない</td><td>「タップして相手の映像と音声を再生」が出ていたら押す。</td></tr>
   <tr><td>「接続が切れました」と出る</td><td>オファーの作成からやり直す（対戦の続きはできません）。対戦中は画面を消したり、別のアプリに長く切り替えたりしない。</td></tr>
 </table>

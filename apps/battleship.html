@@ -70,11 +70,18 @@
   #myBoard .cell.last { background: #ffe066; box-shadow: inset 0 0 0 3px #f08c00; }
   #myBoard .cell.fresh { animation: blink .4s step-end 4; }
   @keyframes blink { 50% { background: #f08c00; } }
+  .warn { background: #fff4d6; border: 2px solid #f08c00; border-radius: 8px; padding: 12px; margin-bottom: 12px; line-height: 1.8; }
 </style>
 </head>
 <body>
 <h1>どんとこい！対戦ゲーム ― 戦艦ゲーム</h1>
 <p><a href="pdf/taisen-guide.pdf" target="_blank" rel="noopener">はじめての方へ：あそびかた（PDF）</a></p>
+
+<div id="inApp" class="warn" hidden>
+  <b>LINEなどのアプリ内ブラウザで開いています。</b><br>
+  カメラやコピーがうまく動かないことがあります。<b>Safari（iPhone）やChrome（Android）で開き直してください。</b><br>
+  <a id="openOutside" href="?openExternalBrowser=1" hidden>ここを押してスマホのブラウザで開く</a>
+</div>
 
 <section class="box" id="media">
   <h2>最初にカメラとマイクを選んでください</h2>
@@ -149,6 +156,13 @@ const logEl = $('log');
 const log = m => { logEl.textContent += m + '\n'; logEl.scrollTop = logEl.scrollHeight; };
 const grid = (n, v) => Array.from({ length: n }, () => Array(n).fill(v));
 const label = (x, y) => String.fromCharCode(65 + x) + (y + 1);
+// アプリ内ブラウザで開いたら、スマホのブラウザで開くよう案内する
+function showInAppWarning(ua) {
+  const line = / Line\//.test(ua);
+  $('inApp').hidden = !(line || /FBAN|FBAV|Instagram/.test(ua));
+  $('openOutside').hidden = !line;          // openExternalBrowser=1 はLINEだけの機能
+}
+showInAppWarning(navigator.userAgent);
 const safe = fn => async () => { try { await fn(); } catch (e) { log('エラー: ' + e.message); } };
 
 const CONFIGS = {
@@ -280,15 +294,43 @@ const signaling = fn => safe(async () => {
   try { await fn(); } finally { buttons.forEach(b => { b.disabled = false; }); }
 });
 
+// ---- 受け渡しの文字を短くする ----
+// SDPを圧縮して英数字にする。先頭の O1: はオファー、A1: はアンサー（1は形式の番号）
+async function packDescription(d) {
+  const stream = new Blob([d.sdp]).stream().pipeThrough(new CompressionStream('deflate-raw'));
+  const bytes = new Uint8Array(await new Response(stream).arrayBuffer());
+  return (d.type === 'offer' ? 'O1:' : 'A1:') + btoa(String.fromCharCode(...bytes));
+}
+
 // 貼り付けた内容を、今の接続を作り直す前に確かめる
-function readDescription(id, type, name) {
-  let d = null;
-  try { d = JSON.parse($(id).value); } catch (e) { /* 下でまとめて知らせる */ }
-  if (!d || d.type !== type) {
+async function readDescription(id, type, name) {
+  try {
+    const text = $(id).value.replace(/\s/g, '');        // 途中に入った改行や空白は無視する
+    const head = type === 'offer' ? 'O1:' : 'A1:';
+    if (!text.startsWith(head) || text.length > 20000) throw new Error('形式が違います');
+    const bytes = Uint8Array.from(atob(text.slice(3)), c => c.charCodeAt(0));
+    const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+    return { type, sdp: await new Response(stream).text() };
+  } catch (e) {
     alert(name + 'の文字が正しくありません。全体をコピーして貼り付けてください');
     throw new Error(name + 'を読み取れません');
   }
-  return d;
+}
+
+// 使う映像と音声の形式を絞って、SDPを小さくする（rtxは映像の再送用）
+function limitCodecs() {
+  for (const t of pc.getTransceivers()) {
+    try {
+      const kind = t.receiver.track.kind;
+      const all = RTCRtpReceiver.getCapabilities(kind).codecs;
+      const find = re => all.filter(c => re.test(c.mimeType));
+      const list = kind === 'audio' ? find(/\/opus$/i)
+        : [...find(/\/vp8$/i), ...find(/\/h264$/i).slice(0, 1), ...find(/\/rtx$/i).slice(0, 1)];
+      if (list.length) t.setCodecPreferences(list);
+    } catch (e) {
+      log('形式の絞り込みは使えません（' + e.message + '）');   // そのまま続ける
+    }
+  }
 }
 
 // 作成とコピーを1回の操作で行う。作成には時間がかかるので、
@@ -330,28 +372,30 @@ $('makeOffer').onclick = signaling(() => createAndCopy('offer', async () => {
   setupChannel(pc.createDataChannel('game'));
   addTracks();
   addReceiveOnly();
+  limitCodecs();
   await pc.setLocalDescription(await pc.createOffer());
   await waitIce(pc);
   log('オファーを作成しました。相手に渡してください');
-  return JSON.stringify(pc.localDescription);
+  return packDescription(pc.localDescription);
 }));
 
 $('makeAnswer').onclick = signaling(() => createAndCopy('answer', async () => {
-  const offer = readDescription('offerIn', 'offer', 'オファー');
+  const offer = await readDescription('offerIn', 'offer', 'オファー');
   iAmFirst = false;
   $('answerOut').value = '作成中…';
   newPC();
   addTracks();
   await pc.setRemoteDescription(offer);
+  limitCodecs();
   await pc.setLocalDescription(await pc.createAnswer());
   await waitIce(pc);
   log('アンサーを作成しました。相手に渡してください');
-  return JSON.stringify(pc.localDescription);
+  return packDescription(pc.localDescription);
 }));
 
 $('setAnswer').onclick = signaling(async () => {
   if (!pc) throw new Error('先にオファーを作成してください');
-  await pc.setRemoteDescription(readDescription('answerIn', 'answer', 'アンサー'));
+  await pc.setRemoteDescription(await readDescription('answerIn', 'answer', 'アンサー'));
   log('アンサーをセットしました。接続を待っています');
 });
 

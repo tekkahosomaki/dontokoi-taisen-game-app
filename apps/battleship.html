@@ -48,6 +48,8 @@
   .cell.v.stern::before { bottom: 3px; border-radius: 0 0 9px 9px; }
   #myBoard .cell.hit::after { color: #fff; text-shadow: 0 0 3px #c0392b, 0 0 3px #c0392b; }
   #myBoard .cell.sunk::before { background: #c0392b; }
+  /* 接続後、映像は盤面の欄に移して、盤面の上に置く */
+  .boards > #videoArea { flex: 0 0 100%; order: -1; }
   /* スマホ（狭い画面） */
   @media (max-width: 600px) {
     body { margin: 6px; }
@@ -59,9 +61,15 @@
     #videos video { width: calc(50% - 4px); aspect-ratio: 4 / 3; }
     .boards { flex-direction: column; gap: 8px; }
     .boards > div { flex: none; width: 100%; max-width: 420px; align-self: center; }
-    .boards > div:last-child { order: -1; }  /* 攻撃する相手の盤面を上に */
+    .boards > .enemy { order: 1; }           /* 上から、相手の盤面、映像、自分の盤面 */
+    .boards > #videoArea { order: 2; width: 100%; max-width: 420px; }
+    .boards > .mine { order: 3; }
   }
   .msg { font-size: 14px; font-weight: bold; color: #1a6b3c; }
+  /* 相手が最後に攻撃したマス。○や✕、船はそのまま見える */
+  #myBoard .cell.last { background: #ffe066; box-shadow: inset 0 0 0 3px #f08c00; }
+  #myBoard .cell.fresh { animation: blink .4s step-end 4; }
+  @keyframes blink { 50% { background: #f08c00; } }
 </style>
 </head>
 <body>
@@ -94,11 +102,13 @@
 </section>
 
 <section class="box">
+  <div id="videoArea">
   <div id="videos">
     <video id="localVideo" autoplay muted playsinline></video>
     <video id="remoteVideo" autoplay playsinline></video>
   </div>
   <button id="playRemote" hidden>タップして相手の映像と音声を再生</button>
+  </div>
   <div id="log"></div>
 </section>
 
@@ -126,9 +136,9 @@
   </div>
   <div id="status"></div>
   <div id="notice"></div>
-  <div class="boards">
-    <div><h3>自分の盤面</h3><div id="myBoard" class="grid"></div></div>
-    <div><h3>相手の盤面（クリック／タップで攻撃）</h3><div id="enemyBoard" class="grid"></div></div>
+  <div class="boards" id="boards">
+    <div class="mine"><h3>自分の盤面</h3><div id="myBoard" class="grid"></div></div>
+    <div class="enemy"><h3>相手の盤面（クリック／タップで攻撃）</h3><div id="enemyBoard" class="grid"></div></div>
   </div>
 </section>
 
@@ -157,6 +167,7 @@ let myReady = false, enemyReady = false;
 let myTurn = false;
 let lastResult = '';
 let size = 10, ships = [];
+let lastShot = null, lastShotAt = 0;   // 相手の最後の攻撃の位置と時刻
 let myShips = [], myGrid = grid(10, -1), shotsOnMe = grid(10, 0), myMarks = grid(10, 0);
 
 // ---- 手動シグナリング ----
@@ -241,6 +252,8 @@ function setupChannel(c) {
     log('接続しました。盤面を準備してください');
     $('signal').hidden = true;   // 対戦中の誤操作で接続を壊さないように隠す
     $('game').style.display = 'block';
+    $('boards').appendChild($('videoArea'));   // 映像を盤面の近くに移す
+    if ($('remoteVideo').srcObject) playRemote();
     $('chat').hidden = false;
     $('chatInput').disabled = false;
     enterSetup();
@@ -393,6 +406,30 @@ function playImpact(hit, sunk) {            // 発射音の後に鳴らす
   if (sunk) boom(1.1, 1.4, 0.7);
 }
 
+// ---- ファンファーレ ----
+// [鳴り始め(秒), 周波数(Hz), 長さ(秒)]
+const FANFARES = {
+  start: [[0, 392, .12], [.15, 392, .12], [.3, 392, .12], [.45, 523, .55]],                              // パパパパーン
+  win:   [[0, 523, .12], [.14, 659, .12], [.28, 784, .12], [.42, 1047, .3], [.76, 784, .12], [.9, 1047, .6]],  // 上がる
+  lose:  [[0, 392, .28], [.32, 370, .28], [.64, 349, .28], [.96, 262, .6]]                              // 下がる
+};
+function playFanfare(name, delay = 0) {
+  if (!canSound()) return;
+  for (const [at, freq, dur] of FANFARES[name]) {
+    const t = audioCtx.currentTime + delay + at;
+    const osc = audioCtx.createOscillator(), gain = audioCtx.createGain();
+    osc.type = 'square';
+    osc.frequency.value = freq;
+    gain.gain.setValueAtTime(0.001, t);
+    gain.gain.exponentialRampToValueAtTime(0.12, t + 0.02);
+    gain.gain.setValueAtTime(0.12, t + dur * 0.7);
+    gain.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    osc.connect(gain).connect(audioCtx.destination);
+    osc.start(t);
+    osc.stop(t + dur);
+  }
+}
+
 // ---- ゲーム：盤面 ----
 function resetBoards() {
   myGrid = grid(size, -1);
@@ -452,6 +489,7 @@ function applyConfig(id, key) {
 function enterSetup() {
   phase = 'setup';
   myReady = false; enemyReady = false; configSet = false; myTurn = false;
+  lastShot = null;
   $('notice').textContent = '';
   if (iAmFirst) sendConfig($('boardType').value);   // 先攻の人が盤面タイプを決める
   else resetBoards();                                // 相手の設定を待つ
@@ -472,6 +510,7 @@ function checkStart() {
 function startBattle() {
   phase = 'battle';
   myTurn = iAmFirst;
+  playFanfare('start');
   log(myTurn ? '対戦開始（あなたが先攻）' : '対戦開始（相手が先攻）');
   updateButtons();
   render();
@@ -490,6 +529,8 @@ function attack(x, y) {
 function receiveAttack(x, y) {
   if (phase !== 'battle' || shotsOnMe[y][x] !== 0) return;
   const idx = myGrid[y][x];
+  lastShot = [x, y];
+  lastShotAt = Date.now();
   const res = { type: 'result', x, y, hit: idx >= 0, sunk: null, gameOver: false, sunkCells: null };
   if (res.hit) {
     const s = myShips[idx];
@@ -532,6 +573,7 @@ function endGame(won) {
   phase = 'over';
   myTurn = false;
   lastResult = won ? '勝利！' : '敗北…';
+  playFanfare(won ? 'win' : 'lose', 2.6);   // 最後の爆発音が終わってから
   log(won ? '--- 勝利 ---' : '--- 敗北 ---');
 }
 
@@ -635,6 +677,10 @@ function render() {
         const c = document.createElement('div');
         c.className = 'cell';
         if (isMine) {
+          if (lastShot && lastShot[0] === x && lastShot[1] === y) {
+            c.classList.add('last');
+            if (Date.now() - lastShotAt < 1600) c.classList.add('fresh');   // 受けた直後は点滅
+          }
           if (myGrid[y][x] >= 0) {
             const cells = myShips[myGrid[y][x]].cells;
             const i = cells.findIndex(([cx, cy]) => cx === x && cy === y);

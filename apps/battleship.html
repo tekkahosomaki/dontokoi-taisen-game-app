@@ -18,9 +18,10 @@
   #game { display: none; }
   #status { font-weight: bold; margin: 6px 0; min-height: 1.2em; }
   .boards { display: flex; gap: 24px; flex-wrap: wrap; margin-top: 8px; }
+  .boards > div { flex: 0 1 364px; min-width: 0; }
   .boards h3 { font-size: 14px; margin: 4px 0; }
-  .grid { display: grid; gap: 2px; background: #888; padding: 2px; width: max-content; }
-  .cell { width: 32px; height: 32px; box-sizing: border-box; background: #dbeef4; display: flex; align-items: center; justify-content: center; font-size: 16px; font-weight: bold; }
+  .grid { display: grid; gap: 2px; background: #888; padding: 2px; box-sizing: border-box; width: 100%; touch-action: manipulation; }
+  .cell { aspect-ratio: 1; min-width: 0; box-sizing: border-box; background: #dbeef4; display: flex; align-items: center; justify-content: center; font-size: 16px; font-weight: bold; }
   .cell.ship { background: #7f8c8d; }
   .cell.clickable { cursor: pointer; }
   .cell.clickable:hover { background: #a9d8e6; }
@@ -47,6 +48,19 @@
   .cell.v.stern::before { bottom: 3px; border-radius: 0 0 9px 9px; }
   #myBoard .cell.hit::after { color: #fff; text-shadow: 0 0 3px #c0392b, 0 0 3px #c0392b; }
   #myBoard .cell.sunk::before { background: #c0392b; }
+  /* スマホ（狭い画面） */
+  @media (max-width: 600px) {
+    body { margin: 6px; }
+    h1 { font-size: 17px; }
+    .box { padding: 8px; margin-bottom: 8px; }
+    button, select { min-height: 44px; font-size: 16px; }
+    textarea { font-size: 16px; }            /* 16px未満だとiPhoneで入力時に拡大される */
+    label { display: inline-block; padding: 8px 8px 8px 0; }
+    #videos video { width: calc(50% - 4px); aspect-ratio: 4 / 3; }
+    .boards { flex-direction: column; gap: 8px; }
+    .boards > div { flex: none; width: 100%; max-width: 420px; align-self: center; }
+    .boards > div:last-child { order: -1; }  /* 攻撃する相手の盤面を上に */
+  }
 </style>
 </head>
 <body>
@@ -79,6 +93,7 @@
     <video id="localVideo" autoplay muted playsinline></video>
     <video id="remoteVideo" autoplay playsinline></video>
   </div>
+  <button id="playRemote" hidden>タップして相手の映像と音声を再生</button>
   <div id="log"></div>
 </section>
 
@@ -95,9 +110,9 @@
   <div>
     盤面タイプ
     <select id="boardType">
-      <option value="classic">クラシック（10×10・5隻）</option>
-      <option value="standard">スタンダード（8×8・4隻）</option>
       <option value="quick">クイック（6×6・3隻）</option>
+      <option value="standard">スタンダード（8×8・4隻）</option>
+      <option value="classic">クラシック（10×10・5隻）</option>
     </select>
     <button id="reroll">再配置</button>
     <button id="ready">準備完了</button>
@@ -108,7 +123,7 @@
   <div id="notice"></div>
   <div class="boards">
     <div><h3>自分の盤面</h3><div id="myBoard" class="grid"></div></div>
-    <div><h3>相手の盤面（クリックで攻撃）</h3><div id="enemyBoard" class="grid"></div></div>
+    <div><h3>相手の盤面（クリック／タップで攻撃）</h3><div id="enemyBoard" class="grid"></div></div>
   </div>
 </section>
 
@@ -145,10 +160,22 @@ function newPC() {
   pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
   pc.ondatachannel = e => setupChannel(e.channel);
   const remote = new MediaStream();
-  pc.ontrack = e => { remote.addTrack(e.track); $('remoteVideo').srcObject = remote; };
-  pc.onconnectionstatechange = () => log('接続状態: ' + pc.connectionState);
+  pc.ontrack = e => { remote.addTrack(e.track); $('remoteVideo').srcObject = remote; playRemote(); };
+  const p = pc;
+  p.onconnectionstatechange = () => {
+    log('接続状態: ' + p.connectionState);
+    if (p === pc && p.connectionState === 'failed') disconnected();
+  };
   return pc;
 }
+
+// 自動再生が拒否される端末（iPhoneなど）では、ボタンを出して手で再生してもらう
+function playRemote() {
+  $('remoteVideo').play()
+    .then(() => { $('playRemote').hidden = true; })
+    .catch(e => { if (e.name === 'NotAllowedError') $('playRemote').hidden = false; });
+}
+$('playRemote').onclick = playRemote;
 
 // ページを開いたときに選んだ内容で、カメラとマイクを用意する
 $('startMedia').onclick = safe(async () => {
@@ -157,11 +184,16 @@ $('startMedia').onclick = safe(async () => {
   for (const id of ['startMedia', 'useCam', 'useMic']) $(id).disabled = true;
   localStream = new MediaStream();
   if (video || audio) {
-    try {
-      localStream = await navigator.mediaDevices.getUserMedia({ video, audio });
-      $('localVideo').srcObject = localStream;
-    } catch (e) {
-      log('カメラ・マイクが使えないため、データのみで続行します（' + e.message + '）');
+    // 片方の機器がなくても、もう片方は使えるように順に試す
+    const tries = video && audio ? [{ video, audio }, { audio }, { video }] : [{ video, audio }];
+    for (const t of tries) {
+      try {
+        localStream = await navigator.mediaDevices.getUserMedia(t);
+        $('localVideo').srcObject = localStream;
+        break;
+      } catch (e) {
+        log('カメラ・マイクを取得できませんでした（' + e.message + '）');
+      }
     }
   }
   log(`カメラ：${localStream.getVideoTracks().length ? 'ON' : 'OFF'} ／ マイク：${localStream.getAudioTracks().length ? 'ON' : 'OFF'}`);
@@ -182,6 +214,7 @@ function addReceiveOnly() {
 function waitIce(p) {
   return new Promise(resolve => {
     if (p.iceGatheringState === 'complete') return resolve();
+    setTimeout(resolve, 10000);   // 収集が終わらないときは、10秒時点の候補で出力する
     p.addEventListener('icegatheringstatechange', () => {
       if (p.iceGatheringState === 'complete') resolve();
     });
@@ -191,12 +224,17 @@ function waitIce(p) {
 function setupChannel(c) {
   ch = c;
   ch.onmessage = onMessage;
-  ch.onclose = () => { log('データ接続が閉じました'); $('chatInput').disabled = true; };
+  ch.onclose = () => {
+    if (c !== ch) return;        // 作り直す前の古い接続は無視する
+    log('データ接続が閉じました');
+    disconnected();
+  };
   let opened = false;
   const open = () => {
     if (opened) return;   // 受け側は「すでにopen」と onopen の両方が来る
     opened = true;
     log('接続しました。盤面を準備してください');
+    $('signal').hidden = true;   // 対戦中の誤操作で接続を壊さないように隠す
     $('game').style.display = 'block';
     $('chat').hidden = false;
     $('chatInput').disabled = false;
@@ -206,8 +244,37 @@ function setupChannel(c) {
   if (c.readyState === 'open') open();
 }
 
-$('makeOffer').onclick = safe(async () => {
+function disconnected() {
+  phase = 'signal';
+  myTurn = false;
+  $('chatInput').disabled = true;
+  $('signal').hidden = false;
+  $('notice').textContent = '接続が切れました。オファーの作成からやり直してください';
+  updateButtons();
+  render();
+}
+
+// 作成中はボタンを無効にして、連打で接続が壊れないようにする
+const signaling = fn => safe(async () => {
+  const buttons = ['makeOffer', 'makeAnswer', 'setAnswer'].map($);
+  buttons.forEach(b => { b.disabled = true; });
+  try { await fn(); } finally { buttons.forEach(b => { b.disabled = false; }); }
+});
+
+// 貼り付けた内容を、今の接続を作り直す前に確かめる
+function readDescription(id, type, name) {
+  let d = null;
+  try { d = JSON.parse($(id).value); } catch (e) { /* 下でまとめて知らせる */ }
+  if (!d || d.type !== type) {
+    alert(name + 'の文字が正しくありません。全体をコピーして貼り付けてください');
+    throw new Error(name + 'を読み取れません');
+  }
+  return d;
+}
+
+$('makeOffer').onclick = signaling(async () => {
   iAmFirst = true;
+  $('offerOut').value = '作成中…';
   newPC();
   setupChannel(pc.createDataChannel('game'));
   addTracks();
@@ -218,20 +285,22 @@ $('makeOffer').onclick = safe(async () => {
   log('オファーを作成しました。相手に渡してください');
 });
 
-$('makeAnswer').onclick = safe(async () => {
+$('makeAnswer').onclick = signaling(async () => {
+  const offer = readDescription('offerIn', 'offer', 'オファー');
   iAmFirst = false;
+  $('answerOut').value = '作成中…';
   newPC();
   addTracks();
-  await pc.setRemoteDescription(JSON.parse($('offerIn').value));
+  await pc.setRemoteDescription(offer);
   await pc.setLocalDescription(await pc.createAnswer());
   await waitIce(pc);
   $('answerOut').value = JSON.stringify(pc.localDescription);
   log('アンサーを作成しました。相手に渡してください');
 });
 
-$('setAnswer').onclick = safe(async () => {
+$('setAnswer').onclick = signaling(async () => {
   if (!pc) throw new Error('先にオファーを作成してください');
-  await pc.setRemoteDescription(JSON.parse($('answerIn').value));
+  await pc.setRemoteDescription(readDescription('answerIn', 'answer', 'アンサー'));
   log('アンサーをセットしました。接続を待っています');
 });
 
@@ -240,6 +309,10 @@ let audioCtx = null;
 function initAudio() {                      // ブラウザの制限で、最初の操作の中で呼ぶ
   audioCtx = audioCtx || new AudioContext();
   audioCtx.resume();
+}
+// アプリの切り替えなどで音が止まったら、次の操作や画面に戻ったときに再開する
+for (const type of ['pointerdown', 'visibilitychange']) {
+  document.addEventListener(type, () => { if (audioCtx && audioCtx.state !== 'running') audioCtx.resume(); });
 }
 
 // ノイズをフィルターに通す。freqは開始から終了へ変化させる
@@ -497,7 +570,7 @@ function updateStatus() {
     t = !configSet ? '相手が盤面タイプを選んでいます…'
       : `あなた：${myReady ? '準備完了' : '配置中'} ／ 相手：${enemyReady ? '準備完了' : '配置中'}`;
   } else if (phase === 'battle') {
-    t = myTurn ? 'あなたの番です。相手の盤面をクリックしてください' : '相手の番です…';
+    t = myTurn ? 'あなたの番です。相手の盤面のマスを選んでください' : '相手の番です…';
   } else if (phase === 'over') {
     t = lastResult;
   }
@@ -508,7 +581,8 @@ function updateStatus() {
 function render() {
   for (const [id, isMine] of [['myBoard', true], ['enemyBoard', false]]) {
     const el = $(id);
-    el.style.gridTemplateColumns = `24px repeat(${size}, 32px)`;
+    el.style.gridTemplateColumns = `20px repeat(${size}, minmax(0, 1fr))`;   // マスは画面幅に合わせる
+    el.style.maxWidth = `${24 + size * 34}px`;
     el.innerHTML = '';
     const head = text => {
       const h = document.createElement('div');

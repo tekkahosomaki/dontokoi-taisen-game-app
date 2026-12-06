@@ -91,6 +91,23 @@
 </section>
 
 <section class="box" id="signal" hidden>
+  <p id="signalNotice" class="msg" style="color:#c0392b"></p>
+  <div id="roomUi" hidden>
+    <div id="hostUi">
+      <h2>招待して対戦する</h2>
+      <button id="makeRoom">部屋を作る</button>
+      <button id="copyInvite" hidden>もう一度コピー</button>
+      <span id="inviteMsg" class="msg"></span>
+      <textarea id="inviteOut" rows="3" readonly hidden></textarea>
+    </div>
+    <div id="guestUi" hidden>
+      <h2>招待を受けて参加する</h2>
+      <button id="joinRoom" hidden>もう一度参加する</button>
+    </div>
+    <p id="roomMsg" class="msg"></p>
+  </div>
+  <details id="manual" open>
+  <summary id="manualTitle" hidden>うまくいかない場合：手動でつなぐ</summary>
   <h2>1. オファーを作ってコピーする（先攻の人・オファー側）</h2>
   <button id="makeOffer">オファーを作ってコピー</button>
   <button id="copyOffer" hidden>もう一度コピー</button>
@@ -107,6 +124,7 @@
   <h2>3. アンサーをセットする（オファー側）</h2>
   <textarea autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" id="answerIn" rows="4" placeholder="アンサーを貼り付け"></textarea>
   <button id="setAnswer">アンサーをセット</button>
+  </details>
 </section>
 
 <section class="box">
@@ -160,6 +178,7 @@ const label = (x, y) => String.fromCharCode(65 + x) + (y + 1);
 function showInAppWarning(ua) {
   const line = / Line\//.test(ua);
   $('inApp').hidden = !(line || /FBAN|FBAV|Instagram/.test(ua));
+  $('openOutside').href = '?openExternalBrowser=1&o=1' + location.hash;   // 招待の情報を残し、今と違うURLにする
   $('openOutside').hidden = !line;          // openExternalBrowser=1 はLINEだけの機能
 }
 showInAppWarning(navigator.userAgent);
@@ -229,6 +248,12 @@ $('startMedia').onclick = safe(async () => {
   }
   log(`カメラ：${localStream.getVideoTracks().length ? 'ON' : 'OFF'} ／ マイク：${localStream.getAudioTracks().length ? 'ON' : 'OFF'}`);
   $('signal').hidden = false;
+  if ($('guestUi').hidden) return;
+  if ($('inApp').hidden) return $('joinRoom').onclick();   // 招待された人は、そのまま参加する
+  // アプリ内ブラウザでは、招待（1人分）を使う前に本人に選んでもらう
+  $('joinRoom').textContent = 'この画面のまま参加する';
+  $('joinRoom').hidden = false;
+  roomMsg('SafariやChromeで開き直すのがおすすめです');
 });
 
 function addTracks() {
@@ -266,6 +291,8 @@ function setupChannel(c) {
     opened = true;
     log('接続しました。盤面を準備してください');
     $('signal').hidden = true;   // 対戦中の誤操作で接続を壊さないように隠す
+    roomSession++;
+    if (readInvite()) history.replaceState(null, '', location.pathname + location.search);   // 使った招待は消す
     $('game').style.display = 'block';
     $('boards').appendChild($('videoArea'));   // 映像を盤面の近くに移す
     if ($('remoteVideo').srcObject) playRemote();
@@ -282,15 +309,23 @@ function disconnected() {
   myTurn = false;
   $('chatInput').disabled = true;
   $('signal').hidden = false;
-  $('notice').textContent = '接続が切れました。オファーの作成からやり直してください';
+  roomSession++;
+  if (readInvite()) history.replaceState(null, '', location.pathname + location.search);   // 失敗した招待は使えない
+  clearInvite();
+  initRoomUi();
+  const text = $('game').style.display === 'block'
+    ? '接続が切れました。接続をやり直してください'
+    : '接続できませんでした。部屋を作り直して、新しい招待URLでやり直してください（回線の組み合わせによっては、つながらないことがあります）';
+  $('notice').textContent = $('signalNotice').textContent = text;   // 接続前は盤面側が隠れているので両方に出す
   updateButtons();
   render();
 }
 
 // 作成中はボタンを無効にして、連打で接続が壊れないようにする
 const signaling = fn => safe(async () => {
-  const buttons = ['makeOffer', 'makeAnswer', 'setAnswer'].map($);
+  const buttons = ['makeOffer', 'makeAnswer', 'setAnswer', 'makeRoom', 'joinRoom'].map($);
   buttons.forEach(b => { b.disabled = true; });
+  $('signalNotice').textContent = '';
   try { await fn(); } finally { buttons.forEach(b => { b.disabled = false; }); }
 });
 
@@ -302,15 +337,19 @@ async function packDescription(d) {
   return (d.type === 'offer' ? 'O1:' : 'A1:') + btoa(String.fromCharCode(...bytes));
 }
 
+async function decodeDescription(value, type) {
+  const text = value.replace(/\s/g, '');        // 途中に入った改行や空白は無視する
+  const head = type === 'offer' ? 'O1:' : 'A1:';
+  if (text.slice(0, 3).toUpperCase() !== head || text.length > 20000) throw new Error('形式が違います');   // 先頭は端末によって小文字になる
+  const bytes = Uint8Array.from(atob(text.slice(3)), c => c.charCodeAt(0));
+  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+  return { type, sdp: await new Response(stream).text() };
+}
+
 // 貼り付けた内容を、今の接続を作り直す前に確かめる
 async function readDescription(id, type, name) {
   try {
-    const text = $(id).value.replace(/\s/g, '');        // 途中に入った改行や空白は無視する
-    const head = type === 'offer' ? 'O1:' : 'A1:';
-    if (text.slice(0, 3).toUpperCase() !== head || text.length > 20000) throw new Error('形式が違います');   // 先頭は端末によって小文字になる
-    const bytes = Uint8Array.from(atob(text.slice(3)), c => c.charCodeAt(0));
-    const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
-    return { type, sdp: await new Response(stream).text() };
+    return await decodeDescription($(id).value, type);
   } catch (e) {
     alert(name + 'の文字が正しくありません。全体をコピーして貼り付けてください');
     throw new Error(name + 'を読み取れません');
@@ -337,7 +376,7 @@ function limitCodecs() {
 // 押した直後に「あとで中身が決まるコピー」を予約する（iPhoneのSafariは、これでないとコピーできない）
 async function createAndCopy(kind, make) {
   const out = $(kind + 'Out'), msg = $(kind + 'Msg');
-  const button = $(kind === 'offer' ? 'copyOffer' : 'copyAnswer');
+  const button = $('copy' + kind[0].toUpperCase() + kind.slice(1));
   msg.textContent = '';
   button.hidden = true;
   const text = make();
@@ -358,16 +397,16 @@ async function copyText(t) {
   try { await navigator.clipboard.writeText(t); return true; } catch (e) { return false; }
 }
 
-for (const [kind, id] of [['offer', 'copyOffer'], ['answer', 'copyAnswer']]) {
+for (const [kind, id] of [['offer', 'copyOffer'], ['answer', 'copyAnswer'], ['invite', 'copyInvite']]) {
   $(id).onclick = async () => {
     $(kind + 'Msg').textContent = await copyText($(kind + 'Out').value)
       ? 'コピーしました。相手に送ってください' : 'コピーできませんでした。欄の文字を全部選んでコピーしてください';
   };
 }
 
-$('makeOffer').onclick = signaling(() => createAndCopy('offer', async () => {
+// 作成の処理は、手動と招待URLで共通にする
+async function buildOffer() {
   iAmFirst = true;
-  $('offerOut').value = '作成中…';
   newPC();
   setupChannel(pc.createDataChannel('game'));
   addTracks();
@@ -375,22 +414,37 @@ $('makeOffer').onclick = signaling(() => createAndCopy('offer', async () => {
   limitCodecs();
   await pc.setLocalDescription(await pc.createOffer());
   await waitIce(pc);
-  log('オファーを作成しました。相手に渡してください');
   return packDescription(pc.localDescription);
-}));
+}
 
-$('makeAnswer').onclick = signaling(() => createAndCopy('answer', async () => {
-  const offer = await readDescription('offerIn', 'offer', 'オファー');
+async function buildAnswer(offer) {
   iAmFirst = false;
-  $('answerOut').value = '作成中…';
   newPC();
   addTracks();
   await pc.setRemoteDescription(offer);
   limitCodecs();
   await pc.setLocalDescription(await pc.createAnswer());
   await waitIce(pc);
-  log('アンサーを作成しました。相手に渡してください');
   return packDescription(pc.localDescription);
+}
+
+$('makeOffer').onclick = signaling(() => createAndCopy('offer', async () => {
+  roomSession++;
+  clearInvite();
+  $('offerOut').value = '作成中…';
+  const text = await buildOffer();
+  log('オファーを作成しました。相手に渡してください');
+  return text;
+}));
+
+$('makeAnswer').onclick = signaling(() => createAndCopy('answer', async () => {
+  const offer = await readDescription('offerIn', 'offer', 'オファー');
+  roomSession++;
+  clearInvite();
+  $('answerOut').value = '作成中…';
+  const text = await buildAnswer(offer);
+  log('アンサーを作成しました。相手に渡してください');
+  return text;
 }));
 
 $('setAnswer').onclick = signaling(async () => {
@@ -398,6 +452,154 @@ $('setAnswer').onclick = signaling(async () => {
   await pc.setRemoteDescription(await readDescription('answerIn', 'answer', 'アンサー'));
   log('アンサーをセットしました。接続を待っています');
 });
+
+// ---- 招待URLでつなぐ（自動シグナリング） ----
+// AWSの「伝言板」に、暗号化したオファーとアンサーを一時的に預ける。SIGNAL_API が空なら手動だけになる。
+let SIGNAL_API = '';
+let roomSession = 0;                         // 増やすと、前の部屋の待ち受けをやめる
+const ROOM_LIFETIME = 10 * 60 * 1000, POLL_MS = 2000;
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const roomMsg = t => { $('roomMsg').textContent = t; };
+const EXPIRED = '招待の期限が切れたか、使用済みです。招待した人に、部屋を作り直してもらってください';
+
+function readInvite() {
+  const p = new URLSearchParams(location.hash.slice(1));
+  const room = p.get('room'), key = p.get('key');
+  return /^[0-9a-f]{32}$/.test(room || '') && /^[A-Za-z0-9_-]{22}$/.test(key || '') ? { room, key } : null;
+}
+
+// 使えなくなった招待の表示を片付ける
+function clearInvite() {
+  roomMsg('');
+  $('inviteMsg').textContent = $('inviteOut').value = '';
+  $('inviteOut').hidden = $('copyInvite').hidden = true;
+  $('makeRoom').textContent = '部屋を作る';
+}
+
+function initRoomUi() {
+  const on = !!SIGNAL_API, guest = on && !!readInvite();
+  $('roomUi').hidden = !on;
+  $('manualTitle').hidden = !on;
+  if (!on) $('manual').open = true;
+  $('hostUi').hidden = guest;
+  $('guestUi').hidden = !guest;
+  if (guest) $('startMedia').textContent = 'この設定で参加する';
+}
+
+const toBase64 = bytes => btoa(String.fromCharCode(...bytes));
+const fromBase64 = text => Uint8Array.from(atob(text), c => c.charCodeAt(0));
+const importKey = key => crypto.subtle.importKey('raw', fromBase64(key.replace(/-/g, '+').replace(/_/g, '/') + '=='), 'AES-GCM', false, ['encrypt', 'decrypt']);
+// 部屋の番号と種類も鍵と一緒に確かめるので、別の部屋の文字や、オファーとアンサーの入れ替えは失敗する
+const cipher = (iv, room, kind) => ({ name: 'AES-GCM', iv, additionalData: new TextEncoder().encode(room + '/' + kind) });
+
+async function encrypt(invite, kind, text) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const body = await crypto.subtle.encrypt(cipher(iv, invite.room, kind), await importKey(invite.key), new TextEncoder().encode(text));
+  return toBase64(new Uint8Array([...iv, ...new Uint8Array(body)]));
+}
+
+async function decrypt(invite, kind, data) {
+  const bytes = fromBase64(data);
+  const body = await crypto.subtle.decrypt(cipher(bytes.slice(0, 12), invite.room, kind), await importKey(invite.key), bytes.slice(12));
+  return new TextDecoder().decode(body);
+}
+
+function api(method, room, kind, data) {
+  return fetch(`${SIGNAL_API}/rooms/${room}/${kind}`, {
+    method, cache: 'no-store', signal: AbortSignal.timeout(8000),   // 固まると手動の欄まで使えなくなる
+    headers: data ? { 'content-type': 'application/json' } : {},
+    body: data ? JSON.stringify({ data }) : undefined
+  });
+}
+
+async function createRoom() {
+  const session = ++roomSession;
+  const invite = {
+    room: Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join(''),
+    key: toBase64(crypto.getRandomValues(new Uint8Array(16))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=/g, '')
+  };
+  roomMsg('部屋を作っています…');
+  const offer = await buildOffer();
+  const p = pc;
+  const res = await api('PUT', invite.room, 'offer', await encrypt(invite, 'offer', offer));
+  if (!res.ok) throw new Error('サーバーに預けられません（' + res.status + '）');
+  roomMsg('招待URLを相手に送ったら、この画面に戻って待ってください（10分以内）');
+  $('makeRoom').textContent = '部屋を作り直す（前の招待は使えなくなります）';
+  waitAnswer(session, invite, p);
+  return `${location.origin}${location.pathname}?openExternalBrowser=1#room=${invite.room}&key=${invite.key}`;
+}
+
+async function waitAnswer(session, invite, p) {
+  const until = Date.now() + ROOM_LIFETIME;
+  while (session === roomSession && p === pc && Date.now() < until) {
+    try {
+      const res = await api('GET', invite.room, 'answer');
+      if (res.ok) {
+        const text = await decrypt(invite, 'answer', (await res.json()).data);
+        const answer = await decodeDescription(text, 'answer');
+        if (session !== roomSession || p !== pc) return;
+        await p.setRemoteDescription(answer);
+        roomMsg('相手が参加しました。接続しています…');
+        return;
+      }
+    } catch (e) {
+      log('相手の返事を確認できません（' + e.message + '）');   // 時間内は繰り返す
+    }
+    await sleep(POLL_MS);
+  }
+  if (session === roomSession && p === pc) {
+    clearInvite();
+    roomMsg('期限が切れました。「部屋を作る」からやり直してください');
+  }
+}
+
+let myAnswer = null;   // 送り直すときに使う、作ったアンサー
+
+async function joinRoom() {
+  const invite = readInvite();
+  if (!invite) return roomMsg(EXPIRED);
+  $('joinRoom').hidden = true;
+  try {
+    roomMsg('招待を確認しています…');
+    // 送信の応答だけが届かなかった場合は、同じアンサーを送り直す
+    const resend = !!myAnswer && myAnswer.pc === pc && pc.connectionState !== 'closed';
+    if (!resend) {
+      const res = await api('GET', invite.room, 'offer');
+      if (res.status === 404) return roomMsg(EXPIRED);
+      if (!res.ok) throw new Error('サーバーの応答 ' + res.status);
+      const offer = await decodeDescription(await decrypt(invite, 'offer', (await res.json()).data), 'offer');
+      const answer = await buildAnswer(offer);
+      myAnswer = { pc, data: await encrypt(invite, 'answer', answer) };
+    }
+    const put = await api('PUT', invite.room, 'answer', myAnswer.data);
+    const arrived = resend && put.status === 409;   // 前の送信が届いていた
+    if (!arrived && (put.status === 404 || put.status === 409)) return roomMsg(EXPIRED);
+    if (!arrived && !put.ok) throw new Error('サーバーの応答 ' + put.status);
+    roomMsg('接続しています…');
+    const p = pc;
+    setTimeout(() => {
+      if (p === pc && !$('signal').hidden) roomMsg('なかなかつながりません。招待した人がゲームの画面に戻って待っているか確認してください');
+    }, 45000);
+  } catch (e) {
+    $('joinRoom').hidden = false;           // 通信の失敗は、もう一度試せるようにする
+    roomMsg('参加できませんでした。もう一度押すか、招待した人に部屋を作り直してもらってください');
+    throw e;
+  }
+}
+
+$('makeRoom').onclick = signaling(() => createAndCopy('invite', async () => {
+  try {
+    const url = await createRoom();
+    $('inviteOut').hidden = false;
+    return url;
+  } catch (e) {
+    roomMsg('部屋を作れませんでした。時間をおくか、下の手動の方法を使ってください');
+    throw e;
+  }
+}));
+$('joinRoom').onclick = signaling(joinRoom);
+window.addEventListener('hashchange', () => location.reload());   // 同じ画面で別の招待を開いたとき
+initRoomUi();
 
 // ---- 効果音（Web Audioで合成。音声ファイルは使わない） ----
 let audioCtx = null;

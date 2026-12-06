@@ -1,0 +1,185 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: dontokoi taisen game - temporary mailbox for WebRTC offer/answer (encrypted by the browser)
+
+Parameters:
+  AllowedOrigin:
+    Type: String
+    Default: https://d29gzjkhqoqmkz.cloudfront.net
+    Description: Origin of the published game page
+  TestOrigin:
+    Type: String
+    Default: http://localhost:8767
+    Description: Origin used for testing on the developer PC
+
+Resources:
+  Table:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: pk, AttributeType: S }
+      KeySchema:
+        - { AttributeName: pk, KeyType: HASH }
+      TimeToLiveSpecification:
+        AttributeName: expires
+        Enabled: true
+
+  LogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${AWS::StackName}-signal
+      RetentionInDays: 7
+
+  Role:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: signal
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:PutItem]
+                Resource: !GetAtt Table.Arn
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt LogGroup.Arn
+
+  Function:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub ${AWS::StackName}-signal
+      Runtime: nodejs24.x
+      Handler: index.handler
+      Role: !GetAtt Role.Arn
+      Timeout: 5
+      MemorySize: 128
+      LoggingConfig:
+        LogGroup: !Ref LogGroup
+      Environment:
+        Variables:
+          TABLE: !Ref Table
+      Code:
+        ZipFile: |
+          const { DynamoDBClient, GetItemCommand, PutItemCommand } = require('@aws-sdk/client-dynamodb');
+          const db = new DynamoDBClient({});
+          const TableName = process.env.TABLE;
+          const LIFETIME = 600; // seconds
+
+          const reply = (statusCode, body) => ({
+            statusCode,
+            headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
+            body: JSON.stringify(body || {})
+          });
+
+          exports.handler = async (event) => {
+            const method = event.requestContext.http.method;
+            const { room = '', kind = '' } = event.pathParameters || {};
+            if (!/^[0-9a-f]{32}$/.test(room) || !/^(offer|answer)$/.test(kind)) return reply(400);
+
+            const now = Math.floor(Date.now() / 1000);
+            const key = k => ({ pk: { S: room + '#' + k } });
+            // TTL deletion can be late, so the expiry is checked here as well
+            const read = async k => {
+              const r = await db.send(new GetItemCommand({ TableName, Key: key(k), ConsistentRead: true }));
+              return r.Item && Number(r.Item.expires.N) > now ? r.Item : null;
+            };
+
+            if (method === 'GET') {
+              const item = await read(kind);
+              if (!item) return reply(404);
+              return reply(200, { data: item.data.S });
+            }
+
+            if (method !== 'PUT') return reply(405);
+            let data;
+            try {
+              const text = event.isBase64Encoded ? Buffer.from(event.body, 'base64').toString() : event.body;
+              data = JSON.parse(text).data;
+            } catch (e) {
+              return reply(400);
+            }
+            if (typeof data !== 'string' || !/^[A-Za-z0-9+\/=]{1,5000}$/.test(data)) return reply(400);
+
+            let expires = now + LIFETIME;
+            if (kind === 'answer') {
+              const offer = await read('offer');
+              if (!offer) return reply(404);
+              expires = Number(offer.expires.N);
+            }
+            try {
+              await db.send(new PutItemCommand({
+                TableName,
+                Item: { ...key(kind), data: { S: data }, expires: { N: String(expires) } },
+                ConditionExpression: 'attribute_not_exists(pk) OR expires < :now',
+                ExpressionAttributeValues: { ':now': { N: String(now) } }
+              }));
+            } catch (e) {
+              if (e.name === 'ConditionalCheckFailedException') return reply(409);
+              throw e;
+            }
+            return reply(200);
+          };
+
+  Api:
+    Type: AWS::ApiGatewayV2::Api
+    Properties:
+      Name: !Sub ${AWS::StackName}-signal
+      ProtocolType: HTTP
+      CorsConfiguration:
+        AllowOrigins: [!Ref AllowedOrigin, !Ref TestOrigin]
+        AllowMethods: [GET, PUT]
+        AllowHeaders: [content-type]
+        MaxAge: 600
+
+  Integration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref Api
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt Function.Arn
+      PayloadFormatVersion: '2.0'
+
+  GetRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref Api
+      RouteKey: GET /rooms/{room}/{kind}
+      Target: !Sub integrations/${Integration}
+
+  PutRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref Api
+      RouteKey: PUT /rooms/{room}/{kind}
+      Target: !Sub integrations/${Integration}
+
+  Stage:
+    Type: AWS::ApiGatewayV2::Stage
+    DependsOn: [GetRoute, PutRoute]
+    Properties:
+      ApiId: !Ref Api
+      StageName: $default
+      AutoDeploy: true
+      DefaultRouteSettings:
+        ThrottlingRateLimit: 5
+        ThrottlingBurstLimit: 10
+
+  Permission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref Function
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${Api}/*
+
+Outputs:
+  ApiUrl:
+    Description: Set this URL to SIGNAL_API in the game page
+    Value: !GetAtt Api.ApiEndpoint

@@ -14,5 +14,5 @@
 - 公開先: https://d29gzjkhqoqmkz.cloudfront.net/taisen.html (LINEで送るときは末尾に `?openExternalBrowser=1`)
 - 接続は手動シグナリング。この版にはgitタグ `v1.0-manual` を付けている。
 - 公開の更新は eitango リポジトリの `scripts/deploy.ps1`。
-- 自動シグナリングは検討中([ADR-010](docs/adr/0010-自動シグナリングはAWSの伝言板方式を検討.md))。
+- 自動接続（招待URL）は試作中・未公開([ADR-010](docs/adr/0010-自動シグナリングはAWSの伝言板方式を検討.md))。
 - 実機での未確認の点は [制約と今後](docs/design/04-制約と今後.md) を参照。

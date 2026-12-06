@@ -15,6 +15,7 @@
   button:disabled { opacity: .4; }
   #videos { display: flex; gap: 8px; flex-wrap: wrap; }
   #videos video { width: 240px; background: #000; border-radius: 6px; }
+  #localVideo { transform: scaleX(-1); }   /* 自分の映像は鏡のように左右を反対に見せる（相手に送る映像はそのまま） */
   #game { display: none; }
   #status { font-weight: bold; margin: 6px 0; min-height: 1.2em; }
   .boards { display: flex; gap: 24px; flex-wrap: wrap; margin-top: 8px; }
@@ -457,6 +458,7 @@ $('setAnswer').onclick = signaling(async () => {
 // AWSの「伝言板」に、暗号化したオファーとアンサーを一時的に預ける。SIGNAL_API が空なら手動だけになる。
 let SIGNAL_API = 'https://yd0y6zre8e.execute-api.ap-northeast-1.amazonaws.com';
 let roomSession = 0;                         // 増やすと、前の部屋の待ち受けをやめる
+const SHOW_MANUAL = false;                   // いったん手動の欄は隠す。戻すときは true
 const ROOM_LIFETIME = 10 * 60 * 1000, POLL_MS = 2000;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const roomMsg = t => { $('roomMsg').textContent = t; };
@@ -480,6 +482,7 @@ function initRoomUi() {
   const on = !!SIGNAL_API, guest = on && !!readInvite();
   $('roomUi').hidden = !on;
   $('manualTitle').hidden = !on;
+  $('manual').hidden = on && !SHOW_MANUAL;
   if (!on) $('manual').open = true;
   $('hostUi').hidden = guest;
   $('guestUi').hidden = !guest;
@@ -593,7 +596,7 @@ $('makeRoom').onclick = signaling(() => createAndCopy('invite', async () => {
     $('inviteOut').hidden = false;
     return url;
   } catch (e) {
-    roomMsg('部屋を作れませんでした。時間をおくか、下の手動の方法を使ってください');
+    roomMsg('部屋を作れませんでした。時間をおいて、もう一度お試しください');
     throw e;
   }
 }));

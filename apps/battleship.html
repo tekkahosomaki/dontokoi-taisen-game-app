@@ -455,7 +455,7 @@ $('setAnswer').onclick = signaling(async () => {
 
 // ---- 招待URLでつなぐ（自動シグナリング） ----
 // AWSの「伝言板」に、暗号化したオファーとアンサーを一時的に預ける。SIGNAL_API が空なら手動だけになる。
-let SIGNAL_API = '';
+let SIGNAL_API = 'https://yd0y6zre8e.execute-api.ap-northeast-1.amazonaws.com';
 let roomSession = 0;                         // 増やすと、前の部屋の待ち受けをやめる
 const ROOM_LIFETIME = 10 * 60 * 1000, POLL_MS = 2000;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
